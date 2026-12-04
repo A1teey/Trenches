@@ -25,6 +25,7 @@ async function Today() {
 
   return (
     <TodayView
+      userId={household.userId}
       babyName={baby.name}
       age={formatAge(baby.date_of_birth, today)}
       dateLabel={formatLongDate(today)}

@@ -8,8 +8,8 @@ import { TodayView } from "@/components/today/today-view";
 /**
  * Development-only preview of the Today view with sample data, so the layout
  * can be checked without signing in. Returns 404 in production.
- * Add ?empty to see the empty state. Saving here shows the optimistic update,
- * then the "Please sign in again" error, since there's no session.
+ * Add ?empty to see the empty state. With no session, anything logged here
+ * stays in the offline outbox (shown faded, "Log in again to sync").
  */
 export default function DevTodayPreview({ searchParams }: PageProps<"/dev/today">) {
   if (process.env.NODE_ENV === "production") notFound();
@@ -28,6 +28,7 @@ async function Preview({ searchParams }: Pick<PageProps<"/dev/today">, "searchPa
 
   return (
     <TodayView
+      userId="dev-preview"
       babyName="Sample Baby"
       age="3 weeks, 2 days"
       dateLabel={formatLongDate(today)}

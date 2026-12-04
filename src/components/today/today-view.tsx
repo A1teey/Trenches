@@ -1,24 +1,20 @@
 "use client";
 
-import { useEffect, useOptimistic, useState, useTransition, type ReactNode } from "react";
-import {
-  countToday,
-  isRunning,
-  isTimed,
-  type Activity,
-  type ActivityType,
-  type FeedDetails,
-} from "@/lib/activity";
-import { resolveLoggedTime } from "@/lib/dates";
+import { useEffect, useState, type ReactNode } from "react";
+import { countToday, isRunning, type Activity, type ActivityType, type FeedDetails } from "@/lib/activity";
 import { summarizeDay } from "@/lib/summary";
-import { logActivity, stopActivity, type LogInput } from "@/lib/actions/activities";
-import { ActivityRow, TINT, isPending } from "@/components/activity-row";
+import type { LogInput } from "@/lib/actions/activities";
+import { applyOutbox, unsyncedIds } from "@/lib/offline/outbox";
+import { useOnline, useOutbox } from "@/lib/offline/use-outbox";
+import { ActivityRow, TINT } from "@/components/activity-row";
 import { AppTabs } from "@/components/app-tabs";
 import type { Units } from "./describe";
 import { LogBar } from "./log-bar";
 import { LogSheet } from "./log-sheet";
+import { SyncStatus } from "./sync-status";
 
 export type TodayViewProps = {
+  userId: string; // whose offline outbox to use
   babyName: string;
   age: string;
   dateLabel: string;
@@ -31,52 +27,16 @@ export type TodayViewProps = {
   headerAction?: ReactNode;
 };
 
-type Change =
-  | { kind: "add"; activity: Activity }
-  | { kind: "stop"; id: string; endedAt: string };
-
-const byNewest = (a: Activity, b: Activity) => Date.parse(b.started_at) - Date.parse(a.started_at);
-
-/** Mirrors what the server does, so the screen updates before it replies. */
-function applyChange(list: Activity[], change: Change): Activity[] {
-  if (change.kind === "stop") {
-    return list.map((a) => (a.id === change.id ? { ...a, ended_at: change.endedAt } : a));
-  }
-  const next = change.activity;
-  // Starting a timer stops a running one of the same kind (as the server does).
-  const stopped = isRunning(next)
-    ? list.map((a) =>
-        isRunning(a) && a.type === next.type && a.started_at < next.started_at
-          ? { ...a, ended_at: next.started_at }
-          : a,
-      )
-    : list;
-  return [next, ...stopped].sort(byNewest);
-}
-
-function toOptimistic(input: LogInput, timeZone: string): Activity {
-  const started = resolveLoggedTime(input.time, timeZone);
-  const timed = isTimed(input.type, input.details as Activity["details"]);
-  const ended =
-    timed && input.durationMin
-      ? new Date(started.getTime() + input.durationMin * 60_000).toISOString()
-      : null;
-  return {
-    id: `pending-${started.getTime()}-${Math.random()}`,
-    type: input.type,
-    started_at: started.toISOString(),
-    ended_at: ended,
-    note: input.note.trim() || null,
-    details: input.details,
-  } as Activity;
-}
-
 export function TodayView(p: TodayViewProps) {
-  const [activities, addChange] = useOptimistic(p.activities, applyChange);
-  const [, startTransition] = useTransition();
   const [open, setOpen] = useState<ActivityType | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(p.nowMs);
+  const online = useOnline();
+  // Everything is saved on the phone first and sent from there, so logging
+  // works the same with or without signal.
+  const outbox = useOutbox(p.userId, setError);
+  const activities = applyOutbox(p.activities, outbox.items, p.timeZone, p.dayStartIso);
+  const unsynced = unsyncedIds(outbox.items);
 
   // Keep "asleep 25m so far" ticking.
   useEffect(() => {
@@ -87,19 +47,24 @@ export function TodayView(p: TodayViewProps) {
   function log(input: LogInput) {
     setOpen(null);
     setError(null);
-    startTransition(async () => {
-      addChange({ kind: "add", activity: toOptimistic(input, p.timeZone) });
-      const res = await logActivity(input);
-      if (!res.ok) setError(res.error);
+    outbox.add({
+      kind: "log",
+      key: crypto.randomUUID(),
+      id: crypto.randomUUID(),
+      loggedAt: new Date().toISOString(),
+      input,
+      attempts: 0,
     });
   }
 
   function stop(id: string) {
     setError(null);
-    startTransition(async () => {
-      addChange({ kind: "stop", id, endedAt: new Date().toISOString() });
-      const res = await stopActivity(id);
-      if (!res.ok) setError(res.error);
+    outbox.add({
+      kind: "stop",
+      key: crypto.randomUUID(),
+      id,
+      endedAt: new Date().toISOString(),
+      attempts: 0,
     });
   }
 
@@ -118,6 +83,8 @@ export function TodayView(p: TodayViewProps) {
         </header>
 
         <AppTabs current="today" />
+
+        <SyncStatus online={online} state={outbox.state} waiting={outbox.items.length} />
 
         <section aria-label="Today's counts" className="mt-6">
           <p className="mb-2 text-sm font-medium opacity-60">Today · {p.dateLabel}</p>
@@ -145,8 +112,9 @@ export function TodayView(p: TodayViewProps) {
                   units={p.units}
                   timeZone={p.timeZone}
                   nowMs={nowMs}
+                  pending={unsynced.has(a.id)}
                   footer={
-                    isRunning(a) && !isPending(a) && (
+                    isRunning(a) && (
                       <button
                         type="button"
                         onClick={() => stop(a.id)}

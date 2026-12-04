@@ -23,7 +23,46 @@ export type LogInput = {
   details: Record<string, unknown>;
 };
 
-export type ActionResult = { ok: true } | { ok: false; error: string };
+/**
+ * `retry: true` means the failure may be temporary (signed out, database
+ * hiccup), so a queued offline entry should be kept and sent again later.
+ */
+export type ActionResult =
+  | { ok: true }
+  | { ok: false; error: string; retry?: boolean; signedOut?: boolean };
+
+/** Extra details sent with entries from the phone's offline outbox. */
+export type LogMeta = {
+  id?: string; // made on the phone, so a resend can't create a duplicate
+  loggedAt?: string; // ISO time the parent tapped Save, which may be well before it arrives
+};
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** How long an entry can sit in the outbox (e.g. a phone left offline) and still be accepted. */
+const MAX_QUEUE_AGE_MS = 7 * 86_400_000;
+const SIGNED_OUT: ActionResult = {
+  ok: false,
+  error: "Please sign in again.",
+  retry: true,
+  signedOut: true,
+};
+
+/**
+ * When the phone says something happened. Phone clocks drift, so a time
+ * slightly in the future becomes "now"; too old, or not a time, is refused.
+ */
+function clientTime(iso: unknown, now: Date): Date | "invalid" | null {
+  if (iso == null) return null;
+  if (typeof iso !== "string") return "invalid";
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t) || t < now.getTime() - MAX_QUEUE_AGE_MS) return "invalid";
+  return t > now.getTime() ? now : new Date(t);
+}
+
+/** Unique violation: the outbox resent an entry that was already saved. */
+const DUPLICATE = "23505";
+/** Check-constraint violation: the data itself is wrong, so retrying won't help. */
+const CHECK_FAILED = "23514";
 
 const MAX_DURATION_MIN = 12 * 60;
 const MAX_AMOUNT_ML = 500;
@@ -113,15 +152,31 @@ function buildRow(input: LogInput, timeZone: string, now: Date): Row | string {
   return { type, started, ended, timed, details, note: note || null };
 }
 
-export async function logActivity(input: LogInput): Promise<ActionResult> {
+export async function logActivity(input: LogInput, meta: LogMeta = {}): Promise<ActionResult> {
   const household = await getHousehold();
-  if (!household?.baby) return { ok: false, error: "Please sign in again." };
+  if (!household?.baby) return SIGNED_OUT;
 
-  const row = buildRow(input, household.timezone, new Date());
+  if (meta.id != null && (typeof meta.id !== "string" || !UUID.test(meta.id))) {
+    return { ok: false, error: "Unknown activity." };
+  }
+  const now = new Date();
+  const loggedAt = clientTime(meta.loggedAt, now);
+  if (loggedAt === "invalid") {
+    return { ok: false, error: "That entry waited too long to sync, so it wasn't saved." };
+  }
+
+  // "Today or yesterday" is worked out from when the parent tapped Save, not
+  // when it arrived: a feed logged offline at 23:50 stays on that day.
+  const row = buildRow(input, household.timezone, loggedAt ?? now);
   if (typeof row === "string") return { ok: false, error: row };
   const { type, started, ended, timed, details, note } = row;
 
   const supabase = await createClient();
+  const failed = (code?: string): ActionResult => ({
+    ok: false,
+    error: "Couldn't save that. Please try again.",
+    retry: code !== CHECK_FAILED,
+  });
 
   // Starting a new timer stops any timer of the same kind that's still running
   // (e.g. a sleep someone forgot to stop), ending it when the new one starts.
@@ -134,11 +189,13 @@ export async function logActivity(input: LogInput): Promise<ActionResult> {
       .is("ended_at", null)
       .lt("started_at", started.toISOString());
     if (type === "feed") running = running.eq("details->>method", "breast");
+    if (meta.id) running = running.neq("id", meta.id);
     const { error } = await running;
-    if (error) return { ok: false, error: "Couldn't save that. Please try again." };
+    if (error) return failed(error.code);
   }
 
   const { error } = await supabase.from("activities").insert({
+    ...(meta.id ? { id: meta.id } : {}),
     baby_id: household.baby.id,
     type,
     started_at: started.toISOString(),
@@ -146,7 +203,7 @@ export async function logActivity(input: LogInput): Promise<ActionResult> {
     details,
     note,
   });
-  if (error) return { ok: false, error: "Couldn't save that. Please try again." };
+  if (error && error.code !== DUPLICATE) return failed(error.code);
 
   refresh();
   return { ok: true };
@@ -158,7 +215,7 @@ export async function logActivity(input: LogInput): Promise<ActionResult> {
  */
 export async function updateActivity(id: string, input: LogInput): Promise<ActionResult> {
   const household = await getHousehold();
-  if (!household?.baby) return { ok: false, error: "Please sign in again." };
+  if (!household?.baby) return SIGNED_OUT;
   if (typeof id !== "string") return { ok: false, error: "Unknown activity." };
 
   const supabase = await createClient();
@@ -214,23 +271,33 @@ export async function deleteActivity(id: string): Promise<ActionResult> {
   return { ok: true };
 }
 
-/** Stop a running sleep or breastfeed now. */
-export async function stopActivity(id: string): Promise<ActionResult> {
+/**
+ * Stop a running sleep or breastfeed, now or at `endedAt` (when the parent
+ * tapped Stop, if it was queued offline). Stopping one that's already
+ * stopped counts as done, so a resent stop is harmless.
+ */
+export async function stopActivity(id: string, endedAt?: string): Promise<ActionResult> {
   const household = await getHousehold();
-  if (!household?.baby) return { ok: false, error: "Please sign in again." };
+  if (!household?.baby) return SIGNED_OUT;
   if (typeof id !== "string") return { ok: false, error: "Unknown activity." };
 
+  const now = new Date();
+  const at = clientTime(endedAt, now);
+  if (at === "invalid") return { ok: false, error: "That stop waited too long to sync." };
+  const end = (at ?? now).toISOString();
+
   const supabase = await createClient();
-  const { data, error } = await supabase
+  const { error } = await supabase
     .from("activities")
-    .update({ ended_at: new Date().toISOString() })
+    .update({ ended_at: end })
     .eq("id", id)
     .eq("baby_id", household.baby.id)
     .is("ended_at", null)
-    .select("id");
-  if (error) return { ok: false, error: "Couldn't stop that. Please try again." };
+    .lte("started_at", end);
+  if (error) {
+    return { ok: false, error: "Couldn't stop that. Please try again.", retry: error.code !== CHECK_FAILED };
+  }
 
   refresh();
-  if (!data?.length) return { ok: false, error: "That was already stopped." };
   return { ok: true };
 }

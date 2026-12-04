@@ -5,6 +5,7 @@ import { useActionState } from "react";
 import { useSearchParams } from "next/navigation";
 import { login, type FormState } from "../actions";
 import { Field, FormMessage, Heading, SubmitButton } from "@/components/form-ui";
+import { ClearSavedPages } from "@/components/offline/clear-saved-pages";
 
 const LINK_ERROR = "That link is invalid or has expired. Please try again.";
 
@@ -16,6 +17,7 @@ export function LoginForm() {
 
   return (
     <>
+      <ClearSavedPages accountDeleted={deleted} />
       <Heading title="Welcome back" subtitle="Log in to keep tracking." />
       <form action={action} className="space-y-4">
         <input type="hidden" name="next" value={params.get("next") ?? "/"} />

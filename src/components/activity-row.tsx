@@ -10,8 +10,6 @@ export const TINT = {
   nappy: "bg-emerald-100 dark:bg-emerald-950",
 } as const;
 
-export const isPending = (a: Activity) => a.id.startsWith("pending-");
-
 /**
  * One timeline entry. With `onSelect` the whole row is a button (History:
  * tap to edit). `footer` renders below, outside that button (e.g. Stop).
@@ -23,6 +21,7 @@ export function ActivityRow({
   nowMs,
   onSelect,
   footer,
+  pending = false,
 }: {
   activity: Activity;
   units: Units;
@@ -30,9 +29,10 @@ export function ActivityRow({
   nowMs: number;
   onSelect?: () => void;
   footer?: ReactNode;
+  /** Saved on this phone but not yet on the server: shown faded. */
+  pending?: boolean;
 }) {
   const { title, detail, inProgress } = describe(a, units, nowMs);
-  const pending = isPending(a);
 
   const body = (
     <span className="flex items-start gap-3">
@@ -57,6 +57,7 @@ export function ActivityRow({
           </time>
         </span>
         {detail && <span className="block text-sm opacity-70">{detail}</span>}
+        {pending && <span className="block text-xs opacity-60">Saved on this phone · not synced yet</span>}
         {a.note && <span className="mt-1 block truncate text-sm italic opacity-60">{a.note}</span>}
       </span>
     </span>
