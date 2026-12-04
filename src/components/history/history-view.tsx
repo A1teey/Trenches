@@ -116,7 +116,7 @@ export function HistoryView(p: HistoryViewProps) {
         <h1 className="text-2xl font-bold tracking-tight">History</h1>
         <AppTabs current="history" />
 
-        <nav aria-label="Filter by type" className="mt-5 flex gap-2 overflow-x-auto">
+        <nav aria-label="Filter by type" className="mt-5 flex gap-1.5 sm:gap-2">
           {FILTERS.map((f) => {
             const active = f.value === p.type;
             return (
@@ -126,7 +126,7 @@ export function HistoryView(p: HistoryViewProps) {
                 replace
                 scroll={false}
                 aria-current={active ? "true" : undefined}
-                className={`flex h-10 shrink-0 items-center rounded-full border px-4 text-sm font-medium transition ${
+                className={`flex h-10 min-w-0 flex-1 items-center justify-center rounded-full border px-2 text-sm sm:flex-none sm:px-4 font-medium transition ${
                   active
                     ? "border-indigo-600 bg-indigo-600 text-white"
                     : "border-black/15 dark:border-white/20"

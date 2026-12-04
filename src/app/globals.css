@@ -3,6 +3,8 @@
 :root {
   --background: #ffffff;
   --foreground: #171717;
+  /* Native controls (date/time pickers, selects, scrollbars) follow the theme. */
+  color-scheme: light dark;
 }
 
 @theme inline {
@@ -22,5 +24,17 @@
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-sans), system-ui, sans-serif;
+  /* No grey flash on tap in mobile Safari/Chrome; buttons show their own press state. */
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Taps register immediately (no double-tap-to-zoom delay) without disabling pinch zoom. */
+a,
+button,
+input,
+select,
+textarea,
+label {
+  touch-action: manipulation;
 }
